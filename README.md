@@ -9,34 +9,24 @@ A phone app (installable web app) that reads your Fitbit data and shows, every m
 - **Journal**: daily habits (alcohol, late caffeine, screens…) matched to next-day recovery
 - **Trends**: 7/30/60/90-day charts
 
-All data stays in your phone's browser. The only network calls go to Fitbit.
+All data stays in your phone's browser. The only network calls go to Google sign-in and the Google Health API.
 
 > Biological age here is a wellness estimate, not a medical test.
 
-## Setup (about 15 minutes, free)
+## Setup
 
-### 1. Host the app (GitHub Pages)
-1. Create a new **public** GitHub repo, e.g. `pulse-age`.
-2. Upload `index.html`, `manifest.webmanifest`, `sw.js` and `icon.svg`.
-3. In the repo, go to **Settings → Pages → Branch: main / root → Save**.
-4. Your app URL will be `https://<your-username>.github.io/pulse-age/`.
+The legacy Fitbit Web API was turned off on 2 November 2026. Fitbit data is now read through the **Google Health API** with Google sign-in.
 
-### 2. Register a Fitbit app
-1. Go to **https://dev.fitbit.com/apps/new** and sign in with your Fitbit/Google account.
-2. Set **OAuth 2.0 Application Type** to **Client**.
-3. Set **Redirect URL** to your exact app URL from step 1 (with the trailing `/`).
-4. Fill in the other required fields (any website URL, such as your GitHub Pages URL, is fine). Save.
-5. Copy the **OAuth 2.0 Client ID**.
+1. Make sure your Fitbit account is moved to your Google account, and that you've signed in to the Google Health (Fitbit) phone app with it.
+2. In Google Cloud Console, create a project and enable **Google Health API** (`health.googleapis.com`).
+3. Set up the OAuth consent screen: user type External, publishing status Testing. Add your own Gmail under **Test users**, and add the scopes `googlehealth.activity_and_fitness.readonly`, `googlehealth.health_metrics_and_measurements.readonly`, `googlehealth.sleep.readonly` and `googlehealth.profile.readonly`.
+4. Create an OAuth client ID of type **Web application**. Set Authorized JavaScript origin to `https://saimukesh07.github.io`.
+5. Open the app, go to Settings, paste the Client ID and tap **Connect Google Health**.
 
-### 3. Connect on your phone
-1. Open the app URL in Chrome (Android) or Safari (iPhone).
-2. Go to **Settings**, paste the Client ID and tap **Connect Fitbit**. Allow all permissions.
-3. Add it to your home screen: Chrome menu → *Add to Home screen*, or Safari Share → *Add to Home Screen*.
-
-The app syncs the last 30 days each time you open it (at most every 30 minutes).
+Google sign-in lasts one hour. When it expires, tap **Sync now** to refresh it; it takes one tap and you don't need to enter a password again.
 
 ## Notes
 - HRV, SpO₂, breathing rate and skin temperature come only from nights when you **wore the tracker to sleep**.
 - VO₂ max ("Cardio Fitness Score") appears after GPS runs or walks. Without it, biological age uses the other factors.
 - If a data type isn't supported by your device, the app says so after syncing and skips it.
-- Google is moving Fitbit accounts and APIs over to Google services. If the Fitbit Web API changes, the sync code (`sync()` in `index.html`) is the only part that would need updating.
+- If heart-rate zone minutes don't appear, use Settings → Copy diagnostics and send the result, so the parser can be adjusted.

@@ -10,6 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon.svg">
+<script src="https://accounts.google.com/gsi/client" async></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -219,75 +220,139 @@ function bioAge(end, win=30) {
   return {age, bio:Math.round((age+delta)*10)/10, delta:Math.round(delta*10)/10, items};
 }
 
-// ---------- Fitbit (OAuth 2.0 PKCE, no server needed) ----------
-const SCOPES = 'activity heartrate sleep profile respiratory_rate oxygen_saturation temperature cardio_fitness weight';
-const redirectUri = () => location.origin + location.pathname;
-const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+// ---------- Google Health API (Google sign-in in the browser; no server) ----------
+// The legacy Fitbit Web API was turned off on 2 Nov 2026; Fitbit data now comes from health.googleapis.com.
+const GH = 'https://health.googleapis.com/v4/users/me';
+const SCOPES = ['activity_and_fitness','health_metrics_and_measurements','sleep','profile'].map(s => `https://www.googleapis.com/auth/googlehealth.${s}.readonly`).join(' ');
+const tokenValid = () => S.auth && S.auth.access && Date.now() < S.auth.exp;
+function getToken(prompt) {
+  return new Promise((resolve, reject) => {
+    if (!window.google?.accounts?.oauth2) return reject(new Error('Google sign-in did not load. Check your connection and reload.'));
+    if (!S.settings.clientId) return reject(new Error('Enter your Google OAuth Client ID in Settings first.'));
+    const c = google.accounts.oauth2.initTokenClient({
+      client_id: S.settings.clientId, scope: SCOPES, prompt,
+      callback: r => {
+        if (r.error) return reject(new Error(r.error_description || r.error));
+        if (!google.accounts.oauth2.hasGrantedAnyScope(r, ...SCOPES.split(' '))) return reject(new Error('No health permissions were granted.'));
+        S.auth = {access: r.access_token, exp: Date.now() + (r.expires_in - 60) * 1000, connected: true}; save(); resolve();
+      },
+      error_callback: e => reject(new Error(e.type === 'popup_closed' ? 'Sign-in window was closed.' : e.type === 'popup_failed_to_open' ? 'Allow pop-ups for this site, then try again.' : 'Sign-in failed.')),
+    });
+    c.requestAccessToken();
+  });
+}
+class NotLinked extends Error {}
+async function gh(path, body) {
+  if (!tokenValid()) throw new Error('Sign-in expired. Tap Sync.');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await fetch(GH + path, {method: body ? 'POST' : 'GET', headers: Object.assign({Authorization: 'Bearer ' + S.auth.access, Accept: 'application/json'}, body ? {'Content-Type': 'application/json'} : {}), body: body ? JSON.stringify(body) : undefined});
+    if (r.ok) return r.json();
+    if (r.status === 429 || r.status === 504) { await new Promise(ok => setTimeout(ok, 1500 * 2 ** attempt)); continue; }
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { S.auth.exp = 0; save(); throw new Error('Sign-in expired. Tap Sync.'); }
+    if (j.error?.details?.some(d => d.reason === 'ACCOUNT_NOT_LINKED')) throw new NotLinked();
+    throw new Error(j.error?.message || `HTTP ${r.status}`);
+  }
+  throw new Error('Google Health is busy; try again in a minute.');
+}
+async function listAll(type, filter, pageSize = 100) {
+  let out = [], token = '';
+  for (let i = 0; i < 12; i++) {
+    const q = new URLSearchParams({filter, pageSize}); if (token) q.set('pageToken', token);
+    const j = await gh(`/dataTypes/${type}/dataPoints?${q}`);
+    out = out.concat(j.dataPoints || []); token = j.nextPageToken;
+    if (!token) break;
+  }
+  return out;
+}
+const civ = d => ({date: {year: +d.slice(0,4), month: +d.slice(5,7), day: +d.slice(8,10)}, time: {hours: 0, minutes: 0, seconds: 0, nanos: 0}});
+const dk = d => d && d.year ? `${d.year}-${pad(d.month)}-${pad(d.day)}` : null;
+const n = v => v == null ? null : +v;
+// Minutes per heart-rate zone from a rollup value, read defensively (field names are not fully documented).
+function zoneMinutes(obj) {
+  const out = {};
+  const walk = o => {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) return o.forEach(walk);
+    const zt = Object.entries(o).find(([k, v]) => typeof v === 'string' && /^(LIGHT|MODERATE|VIGOROUS|PEAK)$/.test(v));
+    if (zt) {
+      const du = Object.entries(o).find(([k, v]) => k !== zt[0] && /dur|min|sec|millis|time|sum/i.test(k) && (typeof v === 'number' || (typeof v === 'string' && /^[\d.]+s?$/.test(v))));
+      if (du) {
+        const raw = String(du[1]); let m = parseFloat(raw);
+        if (raw.endsWith('s') || /sec/i.test(du[0])) m /= 60; else if (/millis/i.test(du[0])) m /= 60000;
+        out[zt[1]] = (out[zt[1]] || 0) + m;
+      }
+    }
+    Object.values(o).forEach(walk);
+  };
+  walk(obj);
+  return out;
+}
 async function connect() {
-  if (!S.settings.clientId) { toast('Enter your Fitbit Client ID first.'); return; }
-  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
-  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-  const state = b64url(crypto.getRandomValues(new Uint8Array(12)));
-  sessionStorage.setItem('pa_pkce', JSON.stringify({verifier, state}));
-  const q = new URLSearchParams({response_type:'code', client_id:S.settings.clientId, scope:SCOPES, code_challenge:challenge, code_challenge_method:'S256', redirect_uri:redirectUri(), state});
-  location.href = 'https://www.fitbit.com/oauth2/authorize?' + q;
-}
-async function tokenRequest(body) {
-  const r = await fetch('https://api.fitbit.com/oauth2/token', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(body)});
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.errors?.[0]?.message || 'Token request failed');
-  S.auth = {access:j.access_token, refresh:j.refresh_token, exp:Date.now() + (j.expires_in-60)*1000};
-  save();
-}
-async function handleRedirect() {
-  const q = new URLSearchParams(location.search);
-  if (!q.get('code') && !q.get('error')) return;
-  history.replaceState(null, '', location.pathname);
-  if (q.get('error')) { toast('Fitbit sign-in was cancelled.'); return; }
-  const p = JSON.parse(sessionStorage.getItem('pa_pkce') || '{}');
-  if (p.state !== q.get('state')) { toast('Sign-in check failed, please try again.'); return; }
   try {
-    await tokenRequest({client_id:S.settings.clientId, grant_type:'authorization_code', code:q.get('code'), code_verifier:p.verifier, redirect_uri:redirectUri()});
-    S.settings.demo = false; save();
-    toast('Fitbit connected. Syncing…');
+    await getToken('consent');
+    await gh('/identity');
+    S.settings.demo = false; S.days = {}; S.lastSync = null; save();
+    toast('Connected to Google Health. Syncing…');
     await sync();
-  } catch (e) { toast('Could not connect: ' + e.message); }
+  } catch (e) {
+    if (e instanceof NotLinked) { S.auth = null; save(); render(); toast('Your Google account is not linked to Google Health yet. Open the Google Health / Fitbit app, sign in with this Google account, then connect again.'); }
+    else toast('Could not connect: ' + e.message);
+  }
 }
-async function api(path, retry=true) {
-  if (!S.auth) throw new Error('Not connected');
-  if (Date.now() > S.auth.exp) await tokenRequest({client_id:S.settings.clientId, grant_type:'refresh_token', refresh_token:S.auth.refresh});
-  const r = await fetch('https://api.fitbit.com' + path, {headers:{Authorization:'Bearer ' + S.auth.access}});
-  if (r.status === 401 && retry) { S.auth.exp = 0; return api(path, false); }
-  if (r.status === 429) throw new Error('Fitbit rate limit reached; try again in an hour');
-  if (!r.ok) throw new Error(`${r.status} on ${path.split('/')[3] || path}`);
-  return r.json();
+async function syncNow() {
+  try { if (!tokenValid()) await getToken(''); await sync(); }
+  catch (e) { syncing = false; render(); toast(e instanceof NotLinked ? 'Account not linked to Google Health yet.' : e.message); }
 }
 let syncing = false;
 async function sync() {
   if (syncing) return; syncing = true; $('#syncInfo').textContent = 'Syncing…';
-  const end = today(), start = addDays(end, -29), R = `${start}/${end}`;
-  const put = (k, o) => { S.days[k] = Object.assign(S.days[k] || {}, o); };
+  const end = today(), start = addDays(end, -34);
+  const put = (k, o) => { if (k) S.days[k] = Object.assign(S.days[k] || {}, o); };
+  const daily = (type, field, map) => async () => (await listAll(type, `${type.replace(/-/g, '_')}.date >= "${start}"`)).forEach(p => { const x = p[field]; if (x) put(dk(x.date), map(x)); });
+  const roll = type => gh(`/dataTypes/${type}/dataPoints:dailyRollUp`, {range: {start: civ(start), end: civ(addDays(end, 1))}, windowSizeDays: 1, pageSize: 90});
+  S.debug = {};
   const jobs = {
-    profile: async () => { const u = (await api('/1/user/-/profile.json')).user; Object.assign(S.profile, {age:u.age, sex:u.gender === 'FEMALE' ? 'female' : 'male', height:Math.round(u.height), weight:Math.round(u.weight*10)/10}); },
-    heart: async () => (await api(`/1/user/-/activities/heart/date/${R}.json`))['activities-heart'].forEach(x => { const z = x.value.heartRateZones || []; put(x.dateTime, {rhr:x.value.restingHeartRate ?? null, fat:z[1]?.minutes ?? 0, cardio:z[2]?.minutes ?? 0, peak:z[3]?.minutes ?? 0}); }),
-    steps: async () => (await api(`/1/user/-/activities/steps/date/${R}.json`))['activities-steps'].forEach(x => put(x.dateTime, {steps:+x.value})),
-    hrv: async () => (await api(`/1/user/-/hrv/date/${R}.json`)).hrv.forEach(x => put(x.dateTime, {hrv:x.value.dailyRmssd})),
-    sleep: async () => (await api(`/1.2/user/-/sleep/date/${R}.json`)).sleep.filter(s => s.isMainSleep).forEach(s => {
-      const L = s.levels?.summary || {}; const t = new Date(s.startTime); let st = t.getHours()*60 + t.getMinutes(); if (st < 720) st += 1440;
-      put(s.dateOfSleep, {asleep:s.minutesAsleep, inBed:s.timeInBed, eff:s.efficiency, start:st, deep:L.deep?.minutes ?? null, light:L.light?.minutes ?? null, rem:L.rem?.minutes ?? null, wake:(L.wake ?? L.awake)?.minutes ?? null});
-    }),
-    br: async () => (await api(`/1/user/-/br/date/${R}.json`)).br.forEach(x => put(x.dateTime, {br:x.value.breathingRate})),
-    spo2: async () => { const j = await api(`/1/user/-/spo2/date/${R}.json`); (Array.isArray(j) ? j : [j]).forEach(x => x?.value && put(x.dateTime, {spo2:x.value.avg})); },
-    temp: async () => (await api(`/1/user/-/temp/skin/date/${R}.json`)).tempSkin.forEach(x => put(x.dateTime, {temp:x.value.nightlyRelative})),
-    vo2: async () => (await api(`/1/user/-/cardioscore/date/${R}.json`)).cardioScore.forEach(x => put(x.dateTime, {vo2:x.value.vo2Max})),
+    profile: async () => { const p = await gh('/profile'); if (p.age) S.profile.age = p.age; },
+    hrv: daily('daily-heart-rate-variability', 'dailyHeartRateVariability', x => ({hrv: n(x.averageHeartRateVariabilityMilliseconds)})),
+    'resting HR': daily('daily-resting-heart-rate', 'dailyRestingHeartRate', x => ({rhr: n(x.beatsPerMinute)})),
+    'breathing rate': daily('daily-respiratory-rate', 'dailyRespiratoryRate', x => ({br: n(x.breathsPerMinute)})),
+    SpO2: daily('daily-oxygen-saturation', 'dailyOxygenSaturation', x => ({spo2: n(x.averagePercentage)})),
+    'skin temp': daily('daily-sleep-temperature-derivations', 'dailySleepTemperatureDerivations', x => ({temp: x.baselineTemperatureCelsius != null ? Math.round((x.nightlyTemperatureCelsius - x.baselineTemperatureCelsius) * 100) / 100 : null})),
+    'VO2 max': daily('daily-vo2-max', 'dailyVo2Max', x => ({vo2: n(x.vo2Max)})),
+    sleep: async () => {
+      const best = {};
+      (await listAll('sleep', `sleep.interval.civil_end_time >= "${start}T00:00:00"`, 25)).forEach(p => {
+        const s = p.sleep; if (!s || s.metadata?.nap || s.metadata?.mainSleep === false) return;
+        const iv = s.interval || {}, sm = s.summary || {};
+        const k = dk(iv.civilEndTime?.date) || (iv.endTime && ds(new Date(iv.endTime)));
+        const asleep = n(sm.minutesAsleep); if (!k || asleep == null) return;
+        if (best[k] && best[k].asleep >= asleep) return;
+        let st; if (iv.civilStartTime?.time) st = (iv.civilStartTime.time.hours || 0) * 60 + (iv.civilStartTime.time.minutes || 0); else if (iv.startTime) { const t = new Date(iv.startTime); st = t.getHours() * 60 + t.getMinutes(); }
+        if (st != null && st < 720) st += 1440;
+        const stg = {}; (sm.stagesSummary || []).forEach(x => stg[x.type] = n(x.minutes));
+        const inBed = n(sm.minutesInSleepPeriod);
+        best[k] = {asleep, inBed, eff: inBed ? Math.round(asleep / inBed * 100) : null, start: st ?? null, deep: stg.DEEP ?? null, light: stg.LIGHT ?? null, rem: stg.REM ?? null, wake: stg.AWAKE ?? n(sm.minutesAwake)};
+      });
+      Object.entries(best).forEach(([k, v]) => put(k, v));
+    },
+    steps: async () => (await roll('steps')).rollupDataPoints?.forEach(r => put(dk(r.civilStartTime?.date), {steps: n(r.steps?.countSum)})),
+    'heart-rate zones': async () => {
+      const j = await roll('time-in-heart-rate-zone'); S.debug.zones = (j.rollupDataPoints || []).slice(0, 2);
+      (j.rollupDataPoints || []).forEach(r => { const z = zoneMinutes(r); if (Object.keys(z).length) put(dk(r.civilStartTime?.date), {fat: Math.round(z.MODERATE || 0), cardio: Math.round(z.VIGOROUS || 0), peak: Math.round(z.PEAK || 0)}); });
+    },
+    weight: async () => { const w = (await listAll('weight', `weight.sample_time.physical_time >= "${addDays(end, -365)}T00:00:00Z"`, 1))[0]?.weight; if (w?.weightGrams) S.profile.weight = Math.round(w.weightGrams / 100) / 10; },
+    height: async () => { const h = (await listAll('height', `height.sample_time.physical_time >= "2000-01-01T00:00:00Z"`, 1))[0]?.height; if (h?.heightMillimeters) S.profile.height = Math.round(n(h.heightMillimeters) / 10); },
   };
   const failed = [];
-  for (const [name, fn] of Object.entries(jobs)) { try { await fn(); } catch (e) { failed.push(name); if (/rate limit|Not connected/.test(e.message)) { toast(e.message); break; } } }
-  // keep 180 days
+  try {
+    for (const [name, fn] of Object.entries(jobs)) {
+      try { await fn(); } catch (e) { if (e instanceof NotLinked || /Sign-in expired/.test(e.message)) throw e; failed.push(name); S.debug[name] = e.message; }
+    }
+  } finally { syncing = false; }
   const cut = addDays(end, -180); for (const k of Object.keys(S.days)) if (k < cut) delete S.days[k];
-  S.lastSync = Date.now(); save(); syncing = false;
-  if (failed.length) toast('Synced. Not available from your device: ' + failed.join(', '));
-  else toast('Synced 30 days from Fitbit.');
+  S.lastSync = Date.now(); save();
+  toast(failed.length ? 'Synced. Not available: ' + failed.join(', ') : 'Synced 35 days from Google Health.');
   render();
 }
 
@@ -323,7 +388,7 @@ const gauge = (value, min, max, labels, ref) => {
   const p = v => clamp((v-min)/(max-min)*100, 0, 100);
   return `<div class="gauge"><div class="track"><div class="ticks"></div><div class="fillbar" style="width:${p(value)}%"></div>${ref!=null?`<div class="needle ref" style="left:${p(ref)}%" title="reference"></div>`:''}<div class="needle" style="left:${p(value)}%"></div></div><div class="scale">${labels.map(l=>`<span>${l}</span>`).join('')}</div></div>`;
 };
-const emptyState = () => `<div class="card empty"><h2>No data yet</h2><p class="sub">Connect your Fitbit in Settings, or load sample data to look around.</p><div class="row" style="justify-content:center"><button class="btn primary" data-go="settings">Open settings</button><button class="btn" data-act="demo">Load sample data</button></div></div>`;
+const emptyState = () => `<div class="card empty"><h2>No data yet</h2><p class="sub">Connect Google Health (your Fitbit data) in Settings, or load sample data to look around.</p><div class="row" style="justify-content:center"><button class="btn primary" data-go="settings">Open settings</button><button class="btn" data-act="demo">Load sample data</button></div></div>`;
 
 function renderToday() {
   const k = latestKey(); if (!k) { $('#todayBody').innerHTML = emptyState(); return; }
@@ -334,7 +399,8 @@ function renderToday() {
   const nextNeed = Math.round(465 + Math.max(0,(st||0)-12)*6 + Math.max(0, need - (d.asleep||need))*0.5);
   const [wh, wm] = S.settings.wake.split(':').map(Number); const bed = ((wh*60+wm - nextNeed - 15) % 1440 + 1440) % 1440;
   const ba = bioAge(k);
-  $('#todayBody').innerHTML = `<div class="grid two">
+  const stale = S.auth?.connected && !S.settings.demo && (!S.lastSync || Date.now() - S.lastSync > 3*3600*1000);
+  $('#todayBody').innerHTML = (stale ? `<div class="card" style="margin-bottom:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span style="flex:1">Your data is from ${S.lastSync ? esc(new Date(S.lastSync).toLocaleString()) : 'never'}.</span><button class="btn primary" data-act="sync">Sync now</button></div>` : '') + `<div class="grid two">
    <div class="card"><h2>Recovery</h2><p class="sub">${esc(shortDate(k))} · compared with your last 30 days</p>
      <div class="row"><div class="hero">${fmt(r)}<span class="unit">%</span></div>${lv?`<span class="badge"><i class="dot" style="background:${lv.c}"></i>${lv.t}</span>`:''}</div>
      ${r!=null?gauge(r,0,100,['0','33','66','100']):''}
@@ -429,17 +495,18 @@ function renderJournal() {
 function renderSettings() {
   const s = S.settings, p = S.profile;
   $('#settingsBody').innerHTML = `<div class="grid two">
-   <div class="card"><h2>Fitbit connection</h2><p class="sub">${S.auth?'Connected.':'Not connected.'} ${S.lastSync?'Last sync '+new Date(S.lastSync).toLocaleString():''}</p>
-    <label class="f" for="cid">Fitbit Client ID</label><input id="cid" value="${esc(s.clientId)}" autocomplete="off" placeholder="e.g. 23ABCD">
-    <p class="note">Register a free app at dev.fitbit.com with OAuth type <b>Client</b> and this Redirect URL:<br><code>${esc(redirectUri())}</code></p>
-    <div class="row"><button class="btn primary" data-act="connect">${S.auth?'Reconnect':'Connect Fitbit'}</button>${S.auth?'<button class="btn" data-act="sync">Sync now</button><button class="btn" data-act="logout">Disconnect</button>':''}</div></div>
-   <div class="card"><h2>Profile</h2><p class="sub">Filled from Fitbit on sync; edit if needed. Used for biological age.</p>
+   <div class="card"><h2>Google Health connection</h2><p class="sub">Fitbit data now comes through Google Health. ${S.auth?.connected?'Connected.':'Not connected.'} ${S.lastSync&&!S.settings.demo?'Last sync '+new Date(S.lastSync).toLocaleString():''}</p>
+    <label class="f" for="cid">Google OAuth Client ID</label><input id="cid" value="${esc(s.clientId)}" autocomplete="off" placeholder="1234-abc.apps.googleusercontent.com">
+    <p class="note">Create it in Google Cloud Console (type <b>Web application</b>) with this Authorized JavaScript origin:<br><code>${esc(location.origin)}</code></p>
+    <div class="row"><button class="btn primary" data-act="connect">${S.auth?.connected?'Reconnect':'Connect Google Health'}</button>${S.auth?.connected?'<button class="btn" data-act="sync">Sync now</button><button class="btn" data-act="logout">Disconnect</button>':''}</div>
+    ${S.debug&&Object.keys(S.debug).length?'<button class="btn" data-act="diag" style="margin-top:10px">Copy diagnostics</button>':''}</div>
+   <div class="card"><h2>Profile</h2><p class="sub">Age, height and weight fill in from Google Health on sync; edit if needed. Used for biological age.</p>
     <div class="fields"><div><label class="f" for="pAge">Age</label><input id="pAge" type="number" inputmode="numeric" value="${esc(p.age)}"></div>
     <div><label class="f" for="pSex">Sex</label><select id="pSex"><option value="male" ${p.sex!=='female'?'selected':''}>Male</option><option value="female" ${p.sex==='female'?'selected':''}>Female</option></select></div>
     <div><label class="f" for="pH">Height (cm)</label><input id="pH" type="number" inputmode="decimal" value="${esc(p.height)}"></div>
     <div><label class="f" for="pW">Weight (kg)</label><input id="pW" type="number" inputmode="decimal" value="${esc(p.weight)}"></div>
     <div><label class="f" for="wake">Usual wake time</label><input id="wake" type="time" value="${esc(s.wake)}"></div></div></div>
-   <div class="card"><h2>Data</h2><p class="sub">Everything stays on this phone. Nothing is sent anywhere except to Fitbit when you sync.</p>
+   <div class="card"><h2>Data</h2><p class="sub">Everything stays on this phone. Nothing is sent anywhere except to Google Health when you sync.</p>
     <div class="row"><button class="btn" data-act="demo">Load sample data</button><button class="btn" data-act="export">Export backup</button><label class="btn" style="display:inline-flex;align-items:center">Import backup<input type="file" accept="application/json" id="imp" hidden></label><button class="btn" data-act="clear">Erase all data</button></div></div></div>`;
 }
 
@@ -514,9 +581,10 @@ document.addEventListener('click', e => {
   const a = e.target.closest('[data-act]'); if (!a) return;
   const act = a.dataset.act;
   if (act === 'connect') connect();
-  if (act === 'sync') sync().catch(err => { syncing = false; toast(err.message); });
+  if (act === 'sync') syncNow();
+  if (act === 'diag') navigator.clipboard.writeText(JSON.stringify(S.debug, null, 1)).then(() => toast('Diagnostics copied.'), () => toast('Copy failed.'));
   if (act === 'demo') loadDemo();
-  if (act === 'logout') { S.auth = null; save(); render(); toast('Disconnected from Fitbit.'); }
+  if (act === 'logout') { S.auth = null; save(); render(); toast('Disconnected from Google Health.'); }
   if (act === 'export') { const b = new Blob([JSON.stringify({profile:S.profile,days:S.days,journal:S.journal,settings:{wake:S.settings.wake}})], {type:'application/json'}); const l = document.createElement('a'); l.href = URL.createObjectURL(b); l.download = `pulse-age-${today()}.json`; l.click(); }
   if (act === 'clear') { if (a.dataset.sure) { const cid = S.settings.clientId; S = blank(); S.settings.clientId = cid; save(); render(); toast('All data erased.'); } else { a.dataset.sure = '1'; a.textContent = 'Tap again to erase'; } }
 });
@@ -535,9 +603,8 @@ document.addEventListener('change', e => {
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (R[h] && h !== view) { view = h; render(); } });
 
 render();
-handleRedirect();
-// Auto-sync when opened, at most every 30 minutes.
-if (S.auth && !S.settings.demo && (!S.lastSync || Date.now() - S.lastSync > 30*60*1000)) sync().catch(err => { syncing = false; toast(err.message); });
+// Auto-sync when opened if the 1-hour sign-in is still valid; otherwise Today shows a Sync button.
+if (tokenValid() && !S.settings.demo && (!S.lastSync || Date.now() - S.lastSync > 30*60*1000)) syncNow();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 </script>
