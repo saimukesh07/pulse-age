@@ -293,7 +293,7 @@ function zoneMinutes(obj) {
 }
 async function connect() {
   try {
-    await getToken('consent');
+    await getToken('select_account consent');
     await gh('/identity');
     S.settings.demo = false; S.days = {}; S.lastSync = null; save();
     toast('Connected to Google Health. Syncing…');
