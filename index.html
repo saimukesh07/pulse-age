@@ -120,9 +120,12 @@ nav button[aria-current=page] svg{stroke:var(--acc)}
 {
 // ---------- storage ----------
 const KEY = 'pulseage:v1';
-const blank = () => ({profile:{age:30,sex:'male',height:175,weight:72}, days:{}, journal:{}, settings:{clientId:'',wake:'07:00',demo:false}, auth:null, lastSync:null});
+// Public OAuth client ID (Google Cloud project pulse-age); only works from https://saimukesh07.github.io
+const CLIENT_ID = '525327881295-2bckqdst8g874lblu2bldv40snv15ml1.apps.googleusercontent.com';
+const blank = () => ({profile:{age:30,sex:'male',height:175,weight:72}, days:{}, journal:{}, settings:{clientId:CLIENT_ID,wake:'07:00',demo:false}, auth:null, lastSync:null});
 let S;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { S = blank(); }
+if (!S.settings.clientId) S.settings.clientId = CLIENT_ID;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 
 // ---------- helpers ----------
