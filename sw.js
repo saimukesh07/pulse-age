@@ -1,5 +1,5 @@
 // App-shell cache. Health API calls are never cached.
-const CACHE = 'pulse-age-v4';
+const CACHE = 'pulse-age-v5';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', e => {
