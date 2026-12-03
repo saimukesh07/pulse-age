@@ -1,0 +1,13 @@
+{
+  "name": "Pulse Age",
+  "short_name": "Pulse Age",
+  "description": "Daily recovery, strain, sleep and biological-age estimate from your Fitbit.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#141517",
+  "theme_color": "#141517",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
