@@ -67,7 +67,11 @@ app.use((err, req, res, next) => {
 cleanup();
 setInterval(cleanup, 3600_000).unref();
 
-app.listen(config.port, () => {
+app.listen(config.port, err => {
+  if (err) {
+    console.error(err.code === 'EADDRINUSE' ? `Port ${config.port} is already in use. Stop the other server (or set PORT in .env) and try again.` : err);
+    process.exit(1);
+  }
   console.log(`Pulse Age running at ${config.origin}`);
   if (!googleConfigured()) console.log('Google sign-in is not configured yet: add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env (see README).');
   if (config.allowDemo) console.log('Guest (sample data) sign-in is enabled.');
