@@ -1,0 +1,32 @@
+# Render Blueprint: free web service. The database is external (Neon/Supabase Postgres free tier),
+# because Render's free plan has no persistent disk.
+services:
+  - type: web
+    name: pulse-age
+    runtime: node
+    plan: free
+    region: oregon
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22.14.0"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: APP_ORIGIN          # e.g. https://pulse-age.onrender.com (no trailing slash)
+        sync: false
+      - key: DATABASE_URL        # Postgres connection string from Neon or Supabase
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: TOKEN_ENC_KEY       # 32 random bytes, base64url (npm run setup prints one into .env)
+        sync: false
+      - key: ALLOWED_EMAILS
+        sync: false

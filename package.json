@@ -4,7 +4,9 @@
   "private": true,
   "description": "Daily recovery, strain, sleep and biological-age estimate from Fitbit data (Google Health API), with Google sign-in and a Node backend.",
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "setup": "node scripts/setup.js",
     "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.js",
@@ -14,6 +16,7 @@
   "dependencies": {
     "express": "^5.1.0",
     "express-rate-limit": "^8.0.1",
-    "helmet": "^8.1.0"
+    "helmet": "^8.1.0",
+    "pg": "^8.23.1"
   }
 }

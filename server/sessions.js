@@ -1,4 +1,4 @@
-import { db } from './db.js';
+import { one, run } from './db.js';
 import { config } from './config.js';
 import { randomToken, sha256, safeEqual } from './crypto.js';
 
@@ -24,33 +24,33 @@ export function readCookie(req, name) {
   return null;
 }
 
-export function createSession(res, userId, oldReq) {
+export async function createSession(res, userId, oldReq) {
   // Rotate: drop any session the browser already had, so a planted ID can never be upgraded.
   const old = oldReq && readCookie(oldReq, COOKIE);
-  if (old) db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(sha256(old));
+  if (old) await run('DELETE FROM sessions WHERE id_hash = ?', [sha256(old)]);
   const id = randomToken(32), now = Date.now();
-  db.prepare('INSERT INTO sessions (id_hash, user_id, csrf, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
-    .run(sha256(id), userId, randomToken(24), now, now + config.sessionDays * DAY);
+  await run('INSERT INTO sessions (id_hash, user_id, csrf, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+    [sha256(id), userId, randomToken(24), now, now + config.sessionDays * DAY]);
   setCookie(res, COOKIE, id, config.sessionDays * DAY);
 }
 
-export function destroySession(req, res) {
+export async function destroySession(req, res) {
   const id = readCookie(req, COOKIE);
-  if (id) db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(sha256(id));
+  if (id) await run('DELETE FROM sessions WHERE id_hash = ?', [sha256(id)]);
   clearCookie(res, COOKIE);
 }
 
 // Attaches req.user and req.session when the cookie is valid. Sliding 30-day expiry.
-export function loadSession(req, res, next) {
+export async function loadSession(req, res, next) {
   const id = readCookie(req, COOKIE);
   if (id) {
-    const s = db.prepare(`SELECT s.id_hash, s.csrf, s.expires_at, u.* FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.id_hash = ? AND s.expires_at > ?`).get(sha256(id), Date.now());
+    const s = await one(`SELECT s.id_hash, s.csrf, s.expires_at, u.* FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.id_hash = ? AND s.expires_at > ?`, [sha256(id), Date.now()]);
     if (s) {
       req.session = { idHash: s.id_hash, csrf: s.csrf };
       req.user = { id: s.id, email: s.email, name: s.name, picture: s.picture, isDemo: !!s.is_demo, profile: s.profile, settings: s.settings, lastSync: s.last_sync, syncDebug: s.sync_debug };
       if (s.expires_at - Date.now() < (config.sessionDays / 2) * DAY) {
-        db.prepare('UPDATE sessions SET expires_at = ? WHERE id_hash = ?').run(Date.now() + config.sessionDays * DAY, s.id_hash);
+        await run('UPDATE sessions SET expires_at = ? WHERE id_hash = ?', [Date.now() + config.sessionDays * DAY, s.id_hash]);
         setCookie(res, COOKIE, id, config.sessionDays * DAY);
       }
     }

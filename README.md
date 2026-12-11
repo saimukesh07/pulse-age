@@ -36,7 +36,7 @@ browser (public/)  ──cookie session──▶  Node server (server/)  ──O
 
 ## Run it locally
 
-Needs Node.js 22.13 or newer (it uses the built-in `node:sqlite`).
+Needs Node.js 22.13 or newer (locally it uses the built-in `node:sqlite`; set `DATABASE_URL` to use Postgres instead).
 
 ```powershell
 npm install
@@ -53,14 +53,18 @@ Without Google set up, you can still click **Try it with sample data** to use a 
 4. Credentials → **OAuth client ID → Web application**. Add the Authorized redirect URI `http://localhost:8080/auth/google/callback` (and your production URL's `/auth/google/callback` later).
 5. Put the client ID and secret in `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then restart `npm start`.
 
-## Deploy
+## Deploy (free: Render + Neon)
 
-Any Node host with a persistent disk works (Render, Railway, Fly.io, a VPS). Set:
+The server uses **Postgres when `DATABASE_URL` is set**, otherwise a local SQLite file. Render's free plan has no disk, so the live site uses a free Postgres database.
 
-- `NODE_ENV=production`, `APP_ORIGIN=https://your-domain`, `TRUST_PROXY=1` (behind the host's proxy)
-- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TOKEN_ENC_KEY`, optionally `ALLOWED_EMAILS`
-- `DB_PATH` on the persistent disk
+1. **Neon** (https://neon.tech, free): create a project and copy its connection string (`postgresql://…?sslmode=require`).
+2. **Render** (https://render.com, free): New → **Blueprint** → pick this repo. `render.yaml` sets everything up; fill in the secret values:
+   - `APP_ORIGIN` = `https://<your-service>.onrender.com`
+   - `DATABASE_URL` = the Neon connection string
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TOKEN_ENC_KEY` (a new random key is fine), optionally `ALLOWED_EMAILS`
+3. In Google Cloud → your OAuth client, add the redirect URI `https://<your-service>.onrender.com/auth/google/callback`.
 
+Every push to `main` redeploys. The free service sleeps after 15 minutes idle; the first visit after that takes ~30–50 s.
 Guest sample-data accounts are off in production unless `ALLOW_DEMO=true`.
 
 ## Tests

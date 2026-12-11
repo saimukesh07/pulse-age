@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { db } from './db.js';
+import { one, run } from './db.js';
 import { config } from './config.js';
 import { encrypt, decrypt } from './crypto.js';
 
@@ -51,49 +51,49 @@ export async function exchangeCode(code, verifier) {
   return { tokens: j, claims };
 }
 
-export function saveTokens(userId, { access_token, expires_in, refresh_token, scope }) {
-  const row = db.prepare('SELECT user_id FROM google_tokens WHERE user_id = ?').get(userId);
+export async function saveTokens(userId, { access_token, expires_in, refresh_token, scope }) {
+  const row = await one('SELECT user_id FROM google_tokens WHERE user_id = ?', [userId]);
   const exp = Date.now() + (Number(expires_in) || 3600) * 1000;
   if (!row) {
-    db.prepare('INSERT INTO google_tokens (user_id, refresh_enc, access_enc, access_exp, scope) VALUES (?, ?, ?, ?, ?)')
-      .run(userId, refresh_token ? encrypt(refresh_token) : null, encrypt(access_token), exp, scope || '');
+    await run('INSERT INTO google_tokens (user_id, refresh_enc, access_enc, access_exp, scope) VALUES (?, ?, ?, ?, ?)',
+      [userId, refresh_token ? encrypt(refresh_token) : null, encrypt(access_token), exp, scope || '']);
   } else {
-    db.prepare(`UPDATE google_tokens SET access_enc = ?, access_exp = ?, scope = COALESCE(?, scope)
-      ${refresh_token ? ', refresh_enc = ?' : ''} WHERE user_id = ?`)
-      .run(...[encrypt(access_token), exp, scope || null, ...(refresh_token ? [encrypt(refresh_token)] : []), userId]);
+    await run(`UPDATE google_tokens SET access_enc = ?, access_exp = ?, scope = COALESCE(?, scope)
+      ${refresh_token ? ', refresh_enc = ?' : ''} WHERE user_id = ?`,
+      [encrypt(access_token), exp, scope || null, ...(refresh_token ? [encrypt(refresh_token)] : []), userId]);
   }
 }
 
-export function healthStatus(userId) {
-  const t = db.prepare('SELECT refresh_enc, scope FROM google_tokens WHERE user_id = ?').get(userId);
+export async function healthStatus(userId) {
+  const t = await one('SELECT refresh_enc, scope FROM google_tokens WHERE user_id = ?', [userId]);
   const granted = new Set((t?.scope || '').split(' '));
   return { connected: Boolean(t?.refresh_enc), missingScopes: HEALTH_SCOPES.filter(s => !granted.has(s)).length };
 }
 
 export async function revoke(userId) {
-  const t = db.prepare('SELECT refresh_enc FROM google_tokens WHERE user_id = ?').get(userId);
+  const t = await one('SELECT refresh_enc FROM google_tokens WHERE user_id = ?', [userId]);
   if (t?.refresh_enc) {
     await fetch('https://oauth2.googleapis.com/revoke', {
       method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token: decrypt(t.refresh_enc) }), signal: AbortSignal.timeout(10000),
     }).catch(() => {});
   }
-  db.prepare('DELETE FROM google_tokens WHERE user_id = ?').run(userId);
+  await run('DELETE FROM google_tokens WHERE user_id = ?', [userId]);
 }
 
 async function accessToken(userId) {
-  const t = db.prepare('SELECT * FROM google_tokens WHERE user_id = ?').get(userId);
+  const t = await one('SELECT * FROM google_tokens WHERE user_id = ?', [userId]);
   if (!t?.refresh_enc) throw new NeedsReconnect('Google Health is not connected. Sign out and sign in with Google again.');
   if (t.access_enc && t.access_exp > Date.now() + 60000) return decrypt(t.access_enc);
   const j = await tokenRequest({ grant_type: 'refresh_token', refresh_token: decrypt(t.refresh_enc) });
   if (!j.ok) {
     if (j.error === 'invalid_grant') {
-      db.prepare('DELETE FROM google_tokens WHERE user_id = ?').run(userId);
+      await run('DELETE FROM google_tokens WHERE user_id = ?', [userId]);
       throw new NeedsReconnect('Google access was revoked or has expired. Sign out and sign in with Google again.');
     }
     throw new Error('Could not refresh Google access. Try again in a minute.');
   }
-  saveTokens(userId, j);
+  await saveTokens(userId, j);
   return j.access_token;
 }
 
@@ -113,7 +113,7 @@ export function healthClient(userId) {
       if (r.status === 429 || r.status === 503 || r.status === 504) { await new Promise(ok => setTimeout(ok, 1500 * 2 ** attempt)); continue; }
       const j = await r.json().catch(() => ({}));
       if (r.status === 401 && attempt === 0) {
-        db.prepare('UPDATE google_tokens SET access_exp = 0 WHERE user_id = ?').run(userId);
+        await run('UPDATE google_tokens SET access_exp = 0 WHERE user_id = ?', [userId]);
         token = await accessToken(userId); continue;
       }
       if (j.error?.details?.some(d => d.reason === 'ACCOUNT_NOT_LINKED')) throw new NotLinked();

@@ -1,8 +1,8 @@
-import { db, json, tx } from './db.js';
+import { one, json, tx } from './db.js';
 import { addDays, DEFAULT_SETTINGS } from './data.js';
 
 // Writes 60 days of realistic sample data for a user (replacing their days and journal).
-export function loadSample(userId, end) {
+export async function loadSample(userId, end) {
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const g = () => (rnd() + rnd() + rnd() - 1.5) * 1.4;
   const days = {}, journal = {};
@@ -23,15 +23,13 @@ export function loadSample(userId, end) {
     d.light = d.asleep - d.deep - d.rem;
     days[k] = d;
   }
-  const settings = { ...DEFAULT_SETTINGS, ...json(db.prepare('SELECT settings FROM users WHERE id = ?').get(userId)?.settings), sample: true };
-  tx(() => {
-    db.prepare('DELETE FROM days WHERE user_id = ?').run(userId);
-    db.prepare('DELETE FROM journal WHERE user_id = ?').run(userId);
-    const d = db.prepare('INSERT INTO days (user_id, date, data) VALUES (?, ?, ?)');
-    const j = db.prepare('INSERT INTO journal (user_id, date, data) VALUES (?, ?, ?)');
-    for (const [k, v] of Object.entries(days)) d.run(userId, k, JSON.stringify(v));
-    for (const [k, v] of Object.entries(journal)) j.run(userId, k, JSON.stringify(v));
-    db.prepare('UPDATE users SET profile = ?, settings = ?, last_sync = ? WHERE id = ?')
-      .run(JSON.stringify({ age: 28, sex: 'male', height: 175, weight: 72 }), JSON.stringify(settings), Date.now(), userId);
+  const settings = { ...DEFAULT_SETTINGS, ...json((await one('SELECT settings FROM users WHERE id = ?', [userId]))?.settings), sample: true };
+  await tx(async t => {
+    await t.run('DELETE FROM days WHERE user_id = ?', [userId]);
+    await t.run('DELETE FROM journal WHERE user_id = ?', [userId]);
+    for (const [k, v] of Object.entries(days)) await t.run('INSERT INTO days (user_id, date, data) VALUES (?, ?, ?)', [userId, k, JSON.stringify(v)]);
+    for (const [k, v] of Object.entries(journal)) await t.run('INSERT INTO journal (user_id, date, data) VALUES (?, ?, ?)', [userId, k, JSON.stringify(v)]);
+    await t.run('UPDATE users SET profile = ?, settings = ?, last_sync = ? WHERE id = ?',
+      [JSON.stringify({ age: 28, sex: 'male', height: 175, weight: 72 }), JSON.stringify(settings), Date.now(), userId]);
   });
 }

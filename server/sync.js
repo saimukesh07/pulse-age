@@ -1,4 +1,4 @@
-import { db, json, tx } from './db.js';
+import { one, json, tx } from './db.js';
 import { healthClient, NotLinked, NeedsReconnect } from './google.js';
 import { addDays, pad, cleanDay, DEFAULT_PROFILE, DEFAULT_SETTINGS } from './data.js';
 
@@ -34,7 +34,7 @@ export async function syncUser(userId, end) {
   running.add(userId);
   try {
     const { gh, listAll } = healthClient(userId);
-    const user = db.prepare('SELECT profile, settings FROM users WHERE id = ?').get(userId);
+    const user = await one('SELECT profile, settings FROM users WHERE id = ?', [userId]);
     const profile = { ...DEFAULT_PROFILE, ...json(user.profile) };
     const settings = { ...DEFAULT_SETTINGS, ...json(user.settings) };
     const start = addDays(end, -34);
@@ -86,22 +86,22 @@ export async function syncUser(userId, end) {
       }
     }
 
-    tx(() => {
+    await tx(async t => {
       // Switching from sample data to real data starts clean.
       if (settings.sample) {
-        db.prepare('DELETE FROM days WHERE user_id = ?').run(userId);
-        db.prepare('DELETE FROM journal WHERE user_id = ?').run(userId);
+        await t.run('DELETE FROM days WHERE user_id = ?', [userId]);
+        await t.run('DELETE FROM journal WHERE user_id = ?', [userId]);
         settings.sample = false;
       }
-      const get = db.prepare('SELECT data FROM days WHERE user_id = ? AND date = ?');
-      const up = db.prepare('INSERT INTO days (user_id, date, data) VALUES (?, ?, ?) ON CONFLICT(user_id, date) DO UPDATE SET data = excluded.data');
+      const existing = {};
+      for (const r of await t.q('SELECT date, data FROM days WHERE user_id = ? AND date >= ?', [userId, addDays(end, -40)])) existing[r.date] = json(r.data);
       for (const [k, v] of Object.entries(got)) {
-        const merged = cleanDay({ ...json(get.get(userId, k)?.data), ...v });
-        if (merged) up.run(userId, k, JSON.stringify(merged));
+        const merged = cleanDay({ ...existing[k], ...v });
+        if (merged) await t.run('INSERT INTO days (user_id, date, data) VALUES (?, ?, ?) ON CONFLICT(user_id, date) DO UPDATE SET data = excluded.data', [userId, k, JSON.stringify(merged)]);
       }
-      db.prepare('DELETE FROM days WHERE user_id = ? AND date < ?').run(userId, addDays(end, -180));
-      db.prepare('UPDATE users SET profile = ?, settings = ?, last_sync = ?, sync_debug = ? WHERE id = ?')
-        .run(JSON.stringify(profile), JSON.stringify(settings), Date.now(), JSON.stringify(debug), userId);
+      await t.run('DELETE FROM days WHERE user_id = ? AND date < ?', [userId, addDays(end, -180)]);
+      await t.run('UPDATE users SET profile = ?, settings = ?, last_sync = ?, sync_debug = ? WHERE id = ?',
+        [JSON.stringify(profile), JSON.stringify(settings), Date.now(), JSON.stringify(debug), userId]);
     });
     return { failed, days: Object.keys(got).length };
   } finally {

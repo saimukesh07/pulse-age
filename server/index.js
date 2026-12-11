@@ -3,7 +3,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { config, googleConfigured } from './config.js';
-import { cleanup } from './db.js';
+import { cleanup, isPg } from './db.js';
 import { loadSession, checkOrigin } from './sessions.js';
 import { auth } from './auth.js';
 import { api } from './api.js';
@@ -42,6 +42,9 @@ const limiter = (windowMs, limit) => rateLimit({ windowMs, limit, standardHeader
 app.use('/auth', limiter(15 * 60_000, 40));
 app.use('/api', limiter(60_000, 240));
 
+// Health check for the host (Render pings this).
+app.get('/healthz', (req, res) => res.type('text').send('ok'));
+
 app.use(express.json({ limit: '2mb' }));
 app.use(checkOrigin);
 app.use(loadSession);
@@ -64,15 +67,16 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Something went wrong.' });
 });
 
-cleanup();
-setInterval(cleanup, 3600_000).unref();
+const tidy = () => cleanup().catch(e => console.warn('Cleanup failed:', e.message));
+tidy();
+setInterval(tidy, 3600_000).unref();
 
 app.listen(config.port, err => {
   if (err) {
     console.error(err.code === 'EADDRINUSE' ? `Port ${config.port} is already in use. Stop the other server (or set PORT in .env) and try again.` : err);
     process.exit(1);
   }
-  console.log(`Pulse Age running at ${config.origin}`);
+  console.log(`Pulse Age running at ${config.origin} (database: ${isPg ? 'Postgres' : 'SQLite'})`);
   if (!googleConfigured()) console.log('Google sign-in is not configured yet: add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env (see README).');
   if (config.allowDemo) console.log('Guest (sample data) sign-in is enabled.');
 });

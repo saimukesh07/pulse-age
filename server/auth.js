@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db } from './db.js';
+import { one, run } from './db.js';
 import { config, googleConfigured } from './config.js';
 import { randomToken, safeEqual } from './crypto.js';
 import { authUrl, exchangeCode, saveTokens, healthStatus } from './google.js';
@@ -40,32 +40,30 @@ auth.get('/google/callback', async (req, res) => {
   if (!claims.sub || !email || claims.email_verified === false) return fail(res, 'unverified');
   if (config.allowedEmails.length && !config.allowedEmails.includes(email)) return fail(res, 'not_allowed');
 
-  let user = db.prepare('SELECT id FROM users WHERE google_sub = ?').get(claims.sub);
+  let user = await one('SELECT id FROM users WHERE google_sub = ?', [claims.sub]);
   if (user) {
-    db.prepare('UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?').run(email, claims.name || email, claims.picture || null, user.id);
+    await run('UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?', [email, claims.name || email, claims.picture || null, user.id]);
   } else {
-    const r = db.prepare('INSERT INTO users (google_sub, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(claims.sub, email, claims.name || email, claims.picture || null, Date.now());
-    user = { id: Number(r.lastInsertRowid) };
+    user = await one('INSERT INTO users (google_sub, email, name, picture, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+      [claims.sub, email, claims.name || email, claims.picture || null, Date.now()]);
   }
-  saveTokens(user.id, tokens);
+  await saveTokens(user.id, tokens);
   // Google only returns a refresh token on explicit consent; ask once more if we still have none.
-  if (!healthStatus(user.id).connected) return res.redirect(303, '/auth/google?consent=1');
-  createSession(res, user.id, req);
+  if (!(await healthStatus(user.id)).connected) return res.redirect(303, '/auth/google?consent=1');
+  await createSession(res, user.id, req);
   res.redirect(303, '/');
 });
 
 // Try the app with sample data, no Google account needed (disabled in production by default).
-auth.post('/demo', (req, res) => {
+auth.post('/demo', async (req, res) => {
   if (!config.allowDemo) return res.status(404).json({ error: 'Not available.' });
-  const r = db.prepare('INSERT INTO users (email, name, is_demo, created_at) VALUES (?, ?, 1, ?)').run(null, 'Guest', Date.now());
-  const id = Number(r.lastInsertRowid);
-  loadSample(id, clientToday(req.body?.today));
-  createSession(res, id, req);
+  const { id } = await one('INSERT INTO users (email, name, is_demo, created_at) VALUES (?, ?, 1, ?) RETURNING id', [null, 'Guest', Date.now()]);
+  await loadSample(id, clientToday(req.body?.today));
+  await createSession(res, id, req);
   res.json({ ok: true });
 });
 
-auth.post('/logout', requireUser, requireCsrf, (req, res) => {
-  destroySession(req, res);
+auth.post('/logout', requireUser, requireCsrf, async (req, res) => {
+  await destroySession(req, res);
   res.json({ ok: true });
 });
