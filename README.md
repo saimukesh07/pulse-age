@@ -57,7 +57,7 @@ Without Google set up, you can still click **Try it with sample data** to use a 
 
 The server uses **Postgres when `DATABASE_URL` is set**, otherwise a local SQLite file. Render's free plan has no disk, so the live site uses a free Postgres database.
 
-1. **Neon** (https://neon.tech, free): create a project and copy its connection string (`postgresql://…?sslmode=require`).
+1. **Neon** (https://neon.tech, free): create a project and copy its connection string; use `sslmode=verify-full` in it.
 2. **Render** (https://render.com, free): New → **Blueprint** → pick this repo. `render.yaml` sets everything up; fill in the secret values:
    - `APP_ORIGIN` = `https://<your-service>.onrender.com`
    - `DATABASE_URL` = the Neon connection string
