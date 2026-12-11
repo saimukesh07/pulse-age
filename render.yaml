@@ -26,7 +26,7 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
-      - key: TOKEN_ENC_KEY       # 32 random bytes, base64url (npm run setup prints one into .env)
-        sync: false
+      - key: TOKEN_ENC_KEY       # random 256-bit key, generated once by Render
+        generateValue: true
       - key: ALLOWED_EMAILS
         sync: false
